@@ -1,8 +1,20 @@
 # ---- 密钥与本地环境（绝对不要提交）----
 .env
 .env.local
+.env.*.local
+# 注意：.env.example 必须保留（它是给别人看的模板，里面全是占位值）
+!.env.example
+# 编辑器/备份会产生 .env.bak / .env~ 这类副本，一并挡掉
+.env.*
+!.env.example
 *.key
 *.pem
+*.bak
+
+# ---- 数据与产物（含用户数据、抓取结果，不进仓库）----
+backups/
+crawl-out/
+*.zip
 
 # ---- Python ----
 __pycache__/
@@ -27,6 +39,5 @@ env/
 Thumbs.db
 desktop.ini
 
-# ��Ʋο��õ� skill�����������У�Ҳ����Ҫ�ύ
+# 在参考用的 skill（第三方素材，不需要提交）
 web/skills-oil-ui/
-
