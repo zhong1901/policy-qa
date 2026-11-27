@@ -107,6 +107,7 @@
     border-radius:4px; padding:1px 4px; cursor:pointer; margin-left:2px;
   }
   .conclusion .cite-inline:hover{background:var(--accent); color:#fff}
+  .cite-inline.missing{background:transparent;border:1px dashed var(--line2);color:var(--ink3);cursor:default}
   .note-line{margin:10px 0 0;font-size:13px;color:var(--ink3);line-height:1.7}
 
   /* ── 对话轮次 ── */
@@ -376,10 +377,22 @@ function esc(s){
   ));
 }
 
-/* 把正文里的 [C1] 变成可点击的角标 */
-function markCitations(text){
-  return esc(text).replace(/\[C(\d+)\]/g,
-    (_, n) => `<button class="cite-inline" data-ref="C${n}" title="查看出处">${n}</button>`);
+/* 把正文里的 [C1] 变成可点击的角标。
+ *
+ * refMap 是「C1 → clause_id」的映射，必须在渲染时就把 clause_id 写进按钮。
+ * 之前的写法是点击时去数「这一轮里第几个 .cite」，靠序号猜——
+ * 结果两处出错：① 多轮之后会数到上一轮的引用；② 模型给了 [C5] 但去重后只有 3 条时，
+ * 索引越界，点了完全没反应。
+ */
+function markCitations(text, refMap){
+  return esc(text).replace(/\[C(\d+)\]/g, (_, n) => {
+    const cid = refMap ? refMap["C" + n] : null;
+    if (cid) {
+      return `<button class="cite-inline" data-cid="${cid}" title="查看出处">${n}</button>`;
+    }
+    // 找不到对应条款时不要给一个点了没反应的按钮，灰掉并说明
+    return `<span class="cite-inline missing" title="这条角标没有对应的依据条款">${n}</span>`;
+  });
 }
 
 /* ── 对话轮次 ──
@@ -491,9 +504,13 @@ function renderRefused(d){
 function renderAnswer(d){
   const parts = [];
 
+  // 角标 -> clause_id 的映射，渲染时就定死，别等到点击时再猜
+  const refMap = {};
+  (d.citations || []).forEach(c => { refMap[c.ref] = c.clause_id; });
+
   parts.push(`<div class="card">
     <div class="eyebrow">结论</div>
-    <p class="conclusion">${markCitations(d.conclusion)}</p>
+    <p class="conclusion">${markCitations(d.conclusion, refMap)}</p>
     ${d.note ? `<p class="note-line">${esc(d.note)}</p>` : ""}
   </div>`);
 
@@ -508,7 +525,7 @@ function renderAnswer(d){
     parts.push(`<div class="card">
       <section class="block" style="border:0;padding:0;margin:0">
         <h3>适用条件</h3>
-        <ul class="plain">${d.conditions.map(c=>`<li>${markCitations(c)}</li>`).join("")}</ul>
+        <ul class="plain">${d.conditions.map(c=>`<li>${markCitations(c, refMap)}</li>`).join("")}</ul>
       </section>
     </div>`);
   }
@@ -518,8 +535,8 @@ function renderAnswer(d){
       <section class="block" style="border:0;padding:0;margin:0">
         <h3>所需材料</h3>
         <ul class="plain">${d.materials.map(m=>
-          `<li><span class="mat-name">${markCitations(m.name)}</span>${
-            m.note ? `<span class="mat-note">${markCitations(m.note)}</span>` : ""
+          `<li><span class="mat-name">${markCitations(m.name, refMap)}</span>${
+            m.note ? `<span class="mat-note">${markCitations(m.note, refMap)}</span>` : ""
           }</li>`).join("")}</ul>
       </section>
     </div>`);
@@ -529,7 +546,7 @@ function renderAnswer(d){
     parts.push(`<div class="card">
       <section class="block" style="border:0;padding:0;margin:0">
         <h3>办理步骤</h3>
-        <ol class="plain">${d.process.map(p=>`<li>${markCitations(p)}</li>`).join("")}</ol>
+        <ol class="plain">${d.process.map(p=>`<li>${markCitations(p, refMap)}</li>`).join("")}</ol>
       </section>
     </div>`);
   }
@@ -683,16 +700,9 @@ $("#examples").addEventListener("click", e => {
   }
 });
 document.addEventListener("click", e => {
+  // 角标和依据列表的按钮现在都直接带 data-cid，不需要再按序号猜
   const cite = e.target.closest("[data-cid]");
-  if (cite) { openClause(cite.dataset.cid); return; }
-  const inline = e.target.closest(".cite-inline");
-  if (inline){
-    const ref = inline.dataset.ref;
-    const card = out.querySelector(`.cite[data-cid]`);
-    const all = [...out.querySelectorAll(".cite")];
-    const idx = parseInt(ref.replace("C",""), 10) - 1;
-    if (all[idx]) openClause(all[idx].dataset.cid);
-  }
+  if (cite) openClause(cite.dataset.cid);
 });
 $("#d-close").addEventListener("click", closeDrawer);
 $("#scrim").addEventListener("click", closeDrawer);
