@@ -108,6 +108,10 @@
   }
   .conclusion .cite-inline:hover{background:var(--accent); color:#fff}
   .cite-inline.missing{background:transparent;border:1px dashed var(--line2);color:var(--ink3);cursor:default}
+  .stale{font-size:11px;padding:1px 6px;border-radius:5px;white-space:nowrap;margin-left:6px}
+  .stale.ok{background:#eef4f1;color:#3f6f61}
+  .stale.old{background:#fdf3e3;color:#8a5a1a}
+  .stale.bad{background:#fbeeec;color:#a33a2a}
   .note-line{margin:10px 0 0;font-size:13px;color:var(--ink3);line-height:1.7}
 
   /* ── 对话轮次 ── */
@@ -377,6 +381,26 @@ function esc(s){
   ));
 }
 
+/* 时效标记：让用户一眼看出这条政策是哪一年的、有没有失效。
+   60% 的条款原文没标失效日期，光靠过滤挡不住老文件，只能显示出来让人自己判断。 */
+function staleBadge(c){
+  const from = c.effective_from ? c.effective_from.slice(0, 10) : null;
+  const to   = c.effective_to   ? c.effective_to.slice(0, 10)   : null;
+  if (!from && !to) return "";
+  const today = new Date().toISOString().slice(0, 10);
+  if (to && to < today){
+    return `<span class="stale bad" title="原文标注已于 ${to} 失效">已失效 ${to.slice(0,7)}</span>`;
+  }
+  if (from){
+    const yrs = (Date.now() - new Date(from).getTime()) / 31536000000;
+    if (yrs >= 5){
+      return `<span class="stale old" title="发布于 ${from}，原文未标注失效日期">${from.slice(0,7)} 发布</span>`;
+    }
+    return `<span class="stale ok" title="生效于 ${from}">${from.slice(0,7)}</span>`;
+  }
+  return "";
+}
+
 /* 把正文里的 [C1] 变成可点击的角标。
  *
  * refMap 是「C1 → clause_id」的映射，必须在渲染时就把 clause_id 写进按钮。
@@ -561,6 +585,7 @@ function renderAnswer(d){
               <span class="cite-ref">${esc(c.ref)}</span>
               <span class="cite-doc">${esc(c.doc_title)}</span>
               <span class="cite-no">${esc(c.clause_no || "")}</span>
+              ${staleBadge(c)}
             </div>
             <p class="cite-quote">「${esc(c.quote)}」</p>
           </button>`).join("")}

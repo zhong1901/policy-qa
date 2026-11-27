@@ -406,5 +406,25 @@ async def ask_events(
             return
 
     resp = _to_response(answer, as_of, started)
+
+    # 给引用补上生效/失效日期。
+    # 模型生成的引用里没有日期（它只看得到正文），但用户需要知道「这条是哪一年的政策」——
+    # 60% 的条款原文没有标注失效日期，光靠时间过滤挡不住老文件，只能把它显示出来让人判断。
+    #
+    # 注意：不能只从本次召回的 hits 里查。模型给出的 clause_id 不一定等于召回列表里的 id
+    # （verify 会按引用内容重新定位），实测有引用 id 不在 hits 里，被静默漏掉。
+    # 所以直接按引用自带的 clause_id 回库查，最多 5 条。
+    if resp.citations:
+        try:
+            date_map = await _fetch_hits(pool, [c.clause_id for c in resp.citations])
+        except Exception:  # noqa: BLE001
+            logger.warning("补引用日期失败，不影响答案", exc_info=True)
+            date_map = {}
+        for c in resp.citations:
+            h = date_map.get(c.clause_id)
+            if h is not None:
+                c.effective_from = h.effective_from.isoformat() if h.effective_from else None
+                c.effective_to = h.effective_to.isoformat() if h.effective_to else None
+
     resp = await finish(resp, ids, None)
     yield ("answer", resp.model_dump(mode="json"))

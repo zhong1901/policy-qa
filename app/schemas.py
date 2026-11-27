@@ -24,6 +24,8 @@ class Citation(BaseModel):
     doc_title: str = Field(..., description="文档标题")
     clause_no: str | None = Field(None, description="条款号")
     effective_from: str | None = Field(None, description="生效日期")
+    effective_to: str | None = Field(
+        None, description="失效日期；为空表示原文没有标注失效，不等于永远有效")
     url: str | None = Field(None, description="原文链接")
 
 

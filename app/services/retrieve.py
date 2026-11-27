@@ -47,6 +47,7 @@ class ClauseHit:
     url: str | None
     score: float = 0.0               # RRF 融合分，仅用于排序
     vector_sim: float | None = None  # 向量余弦相似度（拒答阈值用，只有向量路有值）
+    effective_to: date | None = None # 失效日期；None 表示「没有标注失效」，不等于「永远有效」
 
 
 # 口语 → 公文用语。这是关键词路由最大的坑：
@@ -150,7 +151,8 @@ _KEYWORD_SQL = """
 _FETCH_SQL = """
     SELECT c.id, c.doc_key, c.clause_no, c.clause_path, c.content,
            d.title, d.source_url,
-           COALESCE(c.effective_from, d.effective_from) AS eff_from
+           COALESCE(c.effective_from, d.effective_from, d.publish_date) AS eff_from,
+           COALESCE(c.effective_to, d.effective_to) AS eff_to
       FROM clauses c
       JOIN documents d ON d.id = c.doc_id
      WHERE c.id = ANY($1::bigint[])
@@ -236,8 +238,103 @@ async def _fetch_hits(pool: asyncpg.Pool, ids: list[int]) -> dict[int, ClauseHit
             content=r["content"],
             effective_from=r["eff_from"],
             url=r["source_url"],
+            effective_to=r["eff_to"],
         )
     return out
+
+
+# ── 版本收敛 ──
+# 同一部政策往往每年/每几年重发一版，标题只差年份或文号，向量相似度极高。
+# 实测 1341 份文档里，标题归一化后有 153 组是同名多版本（工伤津贴、失业金标准、
+# 积分管理办法…），召回时新旧版会同时进 top5，模型可能引到已废止的那一版。
+#
+# 做法：召回后按「归一化标题 + 条号」分组，同组只留生效日期最新的一条。
+# 不按年份硬砍，所以《居住证管理办法》这种 2020 年发布但至今有效的不会被误伤。
+
+_YEAR_RE = re.compile(r"[（(]?\s*(?:19|20)\d{2}\s*年?\s*[）)]?")
+_DOCNO_RE = re.compile(r"沪[^《》\s]{0,14}[〔\[]\s*(?:19|20)\d{2}\s*[〕\]]\s*\d+\s*号")
+
+
+def _norm_title(title: str | None) -> str:
+    """标题归一化，用来判断两份文件是不是「同一部政策的不同版本」。
+
+    关键点：优先取书名号里**最内层**的那一段。
+
+        《上海市人民政府关于印发修订后的《上海市居住证积分管理办法》的通知》
+                                        └──────── 最内层 ────────┘
+
+    真正的政策名在书名号里面，外面的「关于印发…的通知」是公文壳子。
+    只做去年份、去文号是不够的 —— 「修订后的」这种插入词会让前缀对不上，
+    实测 2020 版和 2023 版的积分办法就是因此没被判定成同一族。
+    """
+    t = title or ""
+    inner = re.findall(r"《([^《》]+)》", t)
+    if inner:
+        core = min(inner, key=len)          # 最内层 = 最短的那段
+    else:
+        core = _DOCNO_RE.sub("", t)
+
+    core = _YEAR_RE.sub("", core)
+    core = core.replace("《", "").replace("》", "").replace(" ", "").replace("　", "")
+    core = re.sub(r"^(?:新?修订后的|新?修订|关于)", "", core)
+    return core[:40]
+
+
+# 只取判断「是不是同一部政策的同一条」所需的字段。
+# 不在这里回传正文：跨境链路上正文才是传输大头，60 条正文要好几百毫秒。
+_META_SQL = """
+    SELECT c.id, c.clause_no, d.title,
+           COALESCE(c.effective_from, d.effective_from, d.publish_date) AS eff_from
+      FROM clauses c
+      JOIN documents d ON d.id = c.doc_id
+     WHERE c.id = ANY($1::bigint[])
+"""
+
+
+async def _collapse_candidates(
+    pool: asyncpg.Pool, ordered_ids: list[int], limit: int,
+) -> list[int]:
+    """按「归一化标题 + 条号」收敛同族新旧版本，只留生效日期最新的一条。
+
+    必须在砍到 limit 条之前做：先砍后收敛会留下空位（丢掉旧版后可能只剩 3 条）。
+
+    clause_no 为空的条款不参与收敛 —— 没有条号就无法判断两条是不是「同一条」，
+    硬合并会把同一份文件里不同段落错误地并成一条。
+    """
+    if not ordered_ids:
+        return []
+
+    try:
+        rows = await pool.fetch(_META_SQL, ordered_ids)
+    except asyncpg.PostgresError:
+        logger.exception("版本收敛取的元数据失败，跳过收敛")
+        return ordered_ids[:limit]
+
+    meta = {r["id"]: r for r in rows}
+    best: dict[tuple[str, str], int] = {}
+    keep: set[int] = set()
+
+    for cid in ordered_ids:
+        r = meta.get(cid)
+        if r is None or not r["clause_no"]:
+            keep.add(cid)
+            continue
+        key = (_norm_title(r["title"]), r["clause_no"])
+        cur = best.get(key)
+        if cur is None:
+            best[key] = cid
+            keep.add(cid)
+            continue
+        # 生效日期更晚的胜出；都没有日期就保留先出现的（排名更高）
+        if (r["eff_from"] or date.min) > (meta[cur]["eff_from"] or date.min):
+            best[key] = cid
+            keep.discard(cur)
+            keep.add(cid)
+
+    out = [cid for cid in ordered_ids if cid in keep]
+    if len(out) < len(ordered_ids):
+        logger.info("版本收敛：%d 条候选收敛为 %d 条", len(ordered_ids), len(out))
+    return out[:limit]
 
 
 async def hybrid_retrieve(
@@ -289,7 +386,7 @@ async def hybrid_retrieve(
     # 关键词路按命中词数排序后可能长达 90 条，如果全部参与 RRF，
     # 它会系统性地压过只在向量路命中的高分条款（实测 B01 的 gold 排向量第 1 却被挤到 top5 之外）。
     # 所以关键词只取前 top_k_keyword 条，与向量路对齐。
-    fused = _rrf_fuse(vector_ids, keyword_ids[:settings.top_k_keyword])[:limit]
+    fused = _rrf_fuse(vector_ids, keyword_ids[:settings.top_k_keyword])
 
     # 兜底：保证每一路的「第一名」一定出现在最终结果里。
     # RRF 的固有缺陷是「两路都出现的中等名次」会赢过「只在一路出现的第一名」，
@@ -305,13 +402,19 @@ async def hybrid_retrieve(
     if forced:
         fused = fused + forced
 
-    hits_map = await _fetch_hits(pool, [cid for cid, _, _ in fused])
+    # 版本收敛：把同一部政策的新旧版本收成一条，再取前 limit 条。
+    final_ids = await _collapse_candidates(
+        pool, [cid for cid, _, _ in fused], limit)
+
+    hits_map = await _fetch_hits(pool, final_ids)
 
     result: list[ClauseHit] = []
-    for cid, score, sim in fused:
+    by_id = {cid: (score, sim) for cid, score, sim in fused}
+    for cid in final_ids:
         hit = hits_map.get(cid)
         if hit is None:
             continue
+        score, sim = by_id.get(cid, (0.0, None))
         hit.score = score
         hit.vector_sim = sim
         result.append(hit)
