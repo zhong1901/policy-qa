@@ -301,15 +301,33 @@ def summarize(verdicts: list[Verdict]) -> Summary:
     # ② 有路径但关键信息无法判断
     if maybe:
         best = max(maybe, key=_met)
-        gaps = [f"{c.label} —— {c.detail}" for c in best.checks if c.state == UNSURE and c.detail]
+        unsure = [c for c in best.checks if c.state == UNSURE]
+        hard_miss = [c for c in best.checks if c.state == MISS]
+
+        # 「待确认」其实包含两种完全不同的情况，不能都说成「可能有戏」：
+        #   ① 硬条件全满足，只有一个我们判断不了的项（如单位资质）→ 基本符合
+        #   ② 硬条件本身就没满足，只是另有一个未知项          → 可能有戏
+        # 应届生几乎总是落在①，如果统一说「可能有戏」，这个结论等于没说。
+        if not hard_miss:
+            return Summary(
+                verdict="基本符合",
+                headline=f"你符合「{best.name}」的条件",
+                detail=f"但还有 {len(unsure)} 件事系统判断不了，需要你或单位确认：",
+                best_key=best.key,
+                best_name=best.name,
+                gaps=[f"{c.label} —— {c.detail}" for c in unsure],
+                suggestions=["确认之后基本就可以办了。建议直接问单位人事。"],
+                points_note=note,
+            )
+
         return Summary(
             verdict="可能有戏",
-            headline=f"最可能的是「{best.name}」，但有信息需要确认",
-            detail="下面这几项表单判断不了，需要你或单位人事补充确认：",
+            headline=f"「{best.name}」还有 {len(hard_miss)} 项没满足",
+            detail="不过这个路径有例外情形，系统判断不了你是否符合：",
             best_key=best.key,
             best_name=best.name,
-            gaps=gaps,
-            suggestions=["建议直接问单位人事：本单位是否属于可申办落户的重点机构。"],
+            gaps=[f"{c.label} —— {c.detail}" for c in unsure],
+            suggestions=["先确认例外情形是否适用于你，再谈补齐。"],
             points_note=note,
         )
 
