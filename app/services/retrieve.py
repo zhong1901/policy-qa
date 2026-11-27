@@ -116,7 +116,8 @@ _VECTOR_SQL = """
            1 - (c.embedding <=> $1::text::vector) AS sim
       FROM clauses c
       JOIN documents d ON d.id = c.doc_id
-     WHERE c.embedding IS NOT NULL
+     WHERE d.dup_of IS NULL
+       AND c.embedding IS NOT NULL
        AND c.level <> 'preamble'
        AND ($4::boolean
               OR (COALESCE(c.effective_from, d.effective_from) IS NULL
@@ -133,7 +134,8 @@ _KEYWORD_SQL = """
              WHERE c.content ILIKE p) AS hit
       FROM clauses c
       JOIN documents d ON d.id = c.doc_id
-     WHERE c.content ILIKE ANY($1::text[])
+     WHERE d.dup_of IS NULL
+       AND c.content ILIKE ANY($1::text[])
        AND c.level <> 'preamble'
        AND ($4::boolean
               OR (COALESCE(c.effective_from, d.effective_from) IS NULL
@@ -155,7 +157,8 @@ _FETCH_SQL = """
            COALESCE(c.effective_to, d.effective_to) AS eff_to
       FROM clauses c
       JOIN documents d ON d.id = c.doc_id
-     WHERE c.id = ANY($1::bigint[])
+     WHERE d.dup_of IS NULL
+       AND c.id = ANY($1::bigint[])
 """
 
 
@@ -287,7 +290,8 @@ _META_SQL = """
            COALESCE(c.effective_from, d.effective_from, d.publish_date) AS eff_from
       FROM clauses c
       JOIN documents d ON d.id = c.doc_id
-     WHERE c.id = ANY($1::bigint[])
+     WHERE d.dup_of IS NULL
+       AND c.id = ANY($1::bigint[])
 """
 
 
