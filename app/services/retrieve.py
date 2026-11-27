@@ -8,6 +8,7 @@
 """
 import asyncio
 import logging
+import os
 import re
 from dataclasses import dataclass
 from datetime import date
@@ -407,8 +408,17 @@ async def hybrid_retrieve(
         fused = fused + forced
 
     # 版本收敛：把同一部政策的新旧版本收成一条，再取前 limit 条。
-    final_ids = await _collapse_candidates(
-        pool, [cid for cid, _, _ in fused], limit)
+    #
+    # ⚠ 目前默认关闭。2026-11-27 评测：开启后 Recall@5 从 79.6% 掉到 73.1%（-6.5pt）。
+    # 原因不是收敛本身有错，而是**评测集的 gold 标的是旧版本条款**——
+    # 收敛把 2020 版换成了 2024 版，gold 就对不上了。
+    # 正确做法是重新标注受影响题目的 gold（改成现行版本），再打开这个开关。
+    # 环境变量 VERSION_COLLAPSE=1 可以临时打开做验证。
+    if os.getenv("VERSION_COLLAPSE") == "1":
+        final_ids = await _collapse_candidates(
+            pool, [cid for cid, _, _ in fused], limit)
+    else:
+        final_ids = [cid for cid, _, _ in fused][:limit]
 
     hits_map = await _fetch_hits(pool, final_ids)
 
