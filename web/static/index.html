@@ -300,6 +300,12 @@
 </head>
 <body>
 
+<!--
+  顶栏（始终固定在页面最上方）
+
+   左边是品牌标识，右边两个入口：新对话、资格自测。
+   用 flex 布局把左右推到两端（justify-content: space-between）。
+-->
 <header class="topbar">
   <div class="brand">
     <div class="brand-mark">沪</div>
@@ -311,10 +317,28 @@
   </div>
 </header>
 
+<!--
+  消息区 —— 整个页面唯一会滚动的地方
+
+   三个区域的分工：
+     <header>  固定，不放滚动
+     <main>    占满剩余高度，内容多了就在这里滚
+     <footer>  固定，输入框永远在屏幕底部
+
+   这是靠 body 上的 display:flex + flex-direction:column 实现的：
+   中间那块设 flex:1，它就会自动撑满剩下的空间。
+-->
 <main class="chat" id="chat">
   <div class="chat-inner">
 
-    <section class="hero" id="hero">
+    <!--
+  首屏标题区 —— 第一句提问后就隐藏
+
+   只在「还没开始聊」的时候显示，介绍这个系统能做什么、给几个示例问题。
+   用户发出第一个问题后，startTurn() 会把它 display:none，把地方让给对话内容。
+   点「新对话」时再放回来。
+-->
+<section class="hero" id="hero">
       <h1>问一句，给你能查证的答案</h1>
       <p class="lede">
         覆盖 <b>1340 份</b>市级政策文件、<b>7729 条</b>条款。每个结论都标注了出处，
@@ -328,10 +352,25 @@
       </div>
     </section>
 
-    <div id="out"></div>
+    <!--
+  所有对话内容都追加到这里
+
+   每一轮对话会往这个容器里加两块：
+     一个 .msg-user（用户气泡，靠右）
+     一个 .turn（回答区，整宽）
+
+   所以页面上的对话是从上往下累积的，刷新就没了（没有存历史）。
+-->
+<div id="out"></div>
   </div>
 </main>
 
+<!--
+  输入区（钉在屏幕底部）
+
+   包含三部分：多行输入框、圆形发送按钮、底部提示文字。
+   textarea 用 rows=1 起步，输入内容变多时由 autoGrow() 自动撑高（最多 160px）。
+-->
 <footer class="composer">
   <div class="composer-inner">
     <textarea id="q" rows="1" placeholder="问点关于上海落户、补贴、积分的事…" autocomplete="off"></textarea>
@@ -343,6 +382,12 @@
   </div>
 </footer>
 <div id="scrim"></div>
+<!--
+  条款抽屉 —— 点引用角标时从右侧滑出
+
+   aria-hidden 是给读屏软件看的：true 表示「现在不可见，别读它」。
+   关闭时必须把它设回 true，否则读屏软件会把隐藏内容也念出来。
+-->
 <aside id="drawer" aria-hidden="true">
   <div class="drawer-head">
     <div>
@@ -355,6 +400,37 @@
 </aside>
 
 <script>
+
+/*
+ * ═══════════════════════════════════════════════════════════════
+ *  【说明】 这个文件是「问答页」的全部代码：样式 + 结构 + 脚本都在这里
+ * ═══════════════════════════════════════════════════════════════
+ *
+ *  【它在干什么】
+ *  用户在输入框里打一句「居转户要满几年」，点发送后：
+ *    1. 网页把这句话发给服务器（POST /api/ask/stream）
+ *    2. 服务器不会一次性把答案丢回来，而是「边算边回」，一段一段地推
+ *       （这叫流式，SSE，可以理解成水管一直在滴水，而不是接满一桶再给你）
+ *    3. 网页每收到一段就更新界面：先显示「正在检索」，再显示答案和引用
+ *
+ *  【为什么要「流式」】
+ *  一次问答大约要 10 秒。如果等全部算完再显示，用户会盯着白屏 10 秒，
+ *  以为卡死了。边算边显示，用户一开始就能看到「正在检索政策条款」，
+ *  心里有底，等待感就消失了。
+ *
+ *  【整个文件的阅读顺序】
+ *    第 1–300 行左右    CSS 样式（长什么样）
+ *    第 300–350 行左右  HTML 结构（页面上有哪些块）
+ *    第 350 行以后      JavaScript（怎么和服务器说话、怎么把结果显示出来）
+ *
+ *  【几个会反复出现的词】
+ *    DOM    —— 浏览器把 HTML 变成的一棵「零件树」，JS 靠它改页面
+ *    fetch  —— 浏览器发请求的函数，相当于「打电话给服务器」
+ *    SSE    —— 服务器单向、持续地往回推数据的一种格式
+ *    localStorage —— 浏览器里的小仓库，关掉页面数据还在
+ * ═══════════════════════════════════════════════════════════════
+ */
+
 const $ = (s) => document.querySelector(s);
 
 /* 匿名访问上报：只记访客哈希和来源域名，不记 IP / UA 明文 */
@@ -363,8 +439,31 @@ fetch("/api/visit", { method: "POST" }).catch(() => {});
 const out = $("#out");
 const ta = $("#q");
 
+/*
+ * 【说明】 会话 ID —— 让服务器认出「还是同一个人」
+ *
+ * 浏览器本身是「失忆」的：每发一次请求，服务器都不知道你是谁。
+ * 所以要自己造一个编号（比如 s-k3f9a2x1），存在浏览器里，
+ * 之后每次请求都带上它。服务器就靠这个编号找回你前面问过什么。
+ *
+ * 为什么用 localStorage 而不是变量：
+ *   变量在刷新页面后就没了；localStorage 关掉浏览器再打开还在。
+ *   这样你刷一下页面，多轮对话不会断。
+ *
+ * 点「新对话」时会换一个新编号，等于换个新身份，之前的记忆就不带了。
+ */
 /* ── 会话 id：短期记忆（多轮）与长期画像都挂在它上面 ──
    存 localStorage，换标签页仍然连续；点「新对话」会清掉服务端记忆并换新 id */
+/*
+ * 【说明】 取出会话 ID；没有就现造一个
+ *
+ * Math.random().toString(36).slice(2, 10) 生成一串随机字母数字，
+ * Date.now().toString(36) 是当前时间转成 36 进制。
+ * 两者拼起来，重复的概率极低，够用了。
+ *
+ * 为什么不用「用户登录」：这个站不要求注册，用随机编号最省事，
+ * 而且服务器只存这个编号，不知道你是谁。
+ */
 function getSid(){
   let s = localStorage.getItem("pq_sid");
   if (!s){
@@ -375,6 +474,22 @@ function getSid(){
 }
 let SID = getSid();
 
+/*
+ * 【说明】 转义 —— 防止「代码被当成内容执行」
+ *
+ * 假设用户输入的内容里带 <script> 标签。如果直接把它塞进网页，
+ * 浏览器会当成真的代码运行 —— 这就是 XSS 攻击。
+ *
+ * 这个函数把 5 个危险字符换成人畜无害的写法：
+ *   &  →  &amp;
+ *   <  →  &lt;     这样 <script> 就只是一段文字，不会被执行
+ *   >  →  &gt;
+ *   "  →  &quot;
+ *   '  →  &#39;
+ *
+ * 规则：凡是「用户的输入」或「模型生成的内容」要显示到页面上，
+ * 一律先过 esc()。这是前端最基本的安全习惯。
+ */
 function esc(s){
   return String(s ?? "").replace(/[&<>"']/g, c => (
     {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]
@@ -383,6 +498,23 @@ function esc(s){
 
 /* 时效标记：让用户一眼看出这条政策是哪一年的、有没有失效。
    60% 的条款原文没标失效日期，光靠过滤挡不住老文件，只能显示出来让人自己判断。 */
+/*
+ * 【说明】 时效徽章 —— 告诉用户这条政策是哪一年的
+ *
+ * 政务文件最怕的是「拿已经失效的规定去办事」。
+ * 所以每条引用旁边标一个颜色块：
+ *   绿色  —— 5 年内发布，比较新
+ *   黄色  —— 发布超过 5 年，且原文没写什么时候失效，要小心
+ *   红色  —— 原文明确写了失效日期，且已经过期
+ *
+ * 为什么不能「过滤掉老的」：库里 60% 的条款原文根本没写失效日期，
+ * 而《居住证管理办法》这类文件 2020 年发布却至今有效。
+ * 一刀切按年份删，会把现行法规也删掉。所以选择「显示出来让人判断」。
+ *
+ * new Date().toISOString().slice(0,10) 得到的是 2026-12-01 这种格式，
+ * 字符串直接比大小就能判断先后（因为年月日是从大到小排的）。
+ * 31536000000 是一年的毫秒数（365 × 24 × 60 × 60 × 1000）。
+ */
 function staleBadge(c){
   const from = c.effective_from ? c.effective_from.slice(0, 10) : null;
   const to   = c.effective_to   ? c.effective_to.slice(0, 10)   : null;
@@ -408,6 +540,25 @@ function staleBadge(c){
  * 结果两处出错：① 多轮之后会数到上一轮的引用；② 模型给了 [C5] 但去重后只有 3 条时，
  * 索引越界，点了完全没反应。
  */
+/*
+ * 【说明】 把正文里的 [C1] 变成可点击的小角标
+ *
+ * 服务器返回的答案里，结论句后面带着 [C1] [C2] 这样的标记，
+ * 意思是「这句话的依据是第 1、2 条引用」。
+ *
+ * 这个函数做两件事：
+ *   1. 把 [C1] 替换成一个按钮，点了能弹出条款原文
+ *   2. 通过 refMap 查到 C1 对应数据库里哪一条（clause_id）
+ *
+ * 为什么必须用 refMap 当场查好：
+ *   之前的写法是「点的时候数这是第几个按钮」，结果有两个 bug：
+ *     ① 多轮对话时，会数到上一轮的引用，打开的是错的条款
+ *     ② 如果编号跳到 C5 但实际只有 3 条，就越界了，点了没反应
+ *   现在把 clause_id 直接写进按钮，跟顺序无关，这两个问题都没了。
+ *
+ * 找不到对应条款时，输出一个灰色的、点不动的角标，
+ * 而不是留一个「看着能点、实际没反应」的按钮。
+ */
 function markCitations(text, refMap){
   return esc(text).replace(/\[C(\d+)\]/g, (_, n) => {
     const cid = refMap ? refMap["C" + n] : null;
@@ -424,12 +575,42 @@ function markCitations(text, refMap){
    滚动只发生在 .chat 容器内部，不动整个页面。 */
 const chat = $("#chat");
 const hero = $("#hero");
+/*
+ * 【说明】 CURRENT —— 当前这一轮的「答案容器」
+ *
+ * 页面上可能有好几轮对话。新的一轮要往「新的那块」里写，
+ * 不能覆盖上一轮的答案。
+ *
+ * 所以用一个变量记住「这一轮该往哪个元素里画」。
+ * 开始新的一轮时，startTurn() 会把这个变量指向新的容器。
+ */
 let CURRENT = out;
 
+/*
+ * 【说明】 滚到底部 —— 只滚消息区，不动整个页面
+ *
+ * chat 是中间那块「消息区」，它自己有滚动条。
+ * chat.scrollHeight 是内容总高度，赋给 scrollTop 就滚到底了。
+ *
+ * 为什么不直接用 scrollIntoView：
+ *   那个函数会让「整个网页」跟着滚，页面会跳一下，很难用。
+ *   只改 chat 的 scrollTop，页面纹丝不动，只有里面在滚 —— 这才是聊天软件的手感。
+ */
 function scrollToBottom(){
   chat.scrollTop = chat.scrollHeight;
 }
 
+/*
+ * 【说明】 开始新的一轮对话
+ *
+ * 做三件事：
+ *   1. 首问之后把首屏那个大标题区（hero）隐藏掉，省地方
+ *   2. 加一个「用户气泡」——就是你打的那句话，靠右显示
+ *   3. 加一个空的容器，等着往里写回答
+ *
+ * 为什么先加空容器：因为回答是流式回来的，会分好几次往里填。
+ * 提前把「坑」挖好，后面只管填，不用反复创建元素。
+ */
 function startTurn(q){
   if (hero) hero.style.display = "none";   // 首问之后收起源头区
 
@@ -449,6 +630,13 @@ function startTurn(q){
   scrollToBottom();
 }
 
+/*
+ * 【说明】 回到空白状态（点「新对话」时调用）
+ *
+ * 清空消息区、把首屏标题区放回来、滚回最上面。
+ * 注意这里不清 localStorage 里的会话编号，
+ * 那是「新对话」按钮的处理器负责的事（两件事分开写，各管各的）。
+ */
 function renderEmpty(){
   CURRENT = out;
   out.innerHTML = "";
@@ -458,6 +646,13 @@ function renderEmpty(){
 
 
 /* ── 流式过程区 ── */
+/*
+ * 【说明】 画出「进行中」的样子
+ *
+ * 服务器还没给出答案时，先显示一个转圈 + 一行文字，
+ * 比如「正在检索政策条款」。
+ * 这行的作用是给用户一个「系统还活着」的信号。
+ */
 function renderLive(stageText){
   CURRENT.innerHTML = `<div id="live">
     <div class="stage"><span class="spin"></span><span id="stage-text">${esc(stageText)}</span></div>
@@ -465,11 +660,27 @@ function renderLive(stageText){
   </div>`;
 }
 
+/*
+ * 【说明】 更新「正在做什么」那行文字
+ *
+ * 服务器会在过程中推来多个阶段：正在理解你的追问 → 正在检索 → 正在生成。
+ * 每来一个，就改一下这行字，让用户知道进展到哪一步了。
+ * 如果页面上还没有这个元素（比如刚打开），就直接返回，不报错。
+ */
 function setStage(text){
   const el = document.querySelector("#stage-text");
   if (el) el.textContent = text;
 }
 
+/*
+ * 【说明】 显示「本次检索到了哪几条政策」
+ *
+ * 这是给用户看的「证据预览」：在答案出来之前，
+ * 先亮出系统找到了哪几条规定，以及相似度有多高。
+ *
+ * 好处：用户能看到「哦它找到的是这几条」，心里有数；
+ * 如果发现找错了，也能立刻判断出答案大概靠不住。
+ */
 function renderRetrieval(d){
   const box = document.querySelector("#retrieval");
   if (!box) return;
@@ -485,6 +696,21 @@ function renderRetrieval(d){
 }
 
 /* 解析一条 SSE 块 */
+/*
+ * 【说明】 解析流式数据 —— 本项目最绕的一段
+ *
+ * 服务器推回来的不是一条条完整的消息，而是一段段文字碎片，长这样：
+ *
+ *     event: status
+ *     data: {"stage":"retrieving"}
+ *     （空行表示这一条结束）
+ *
+ * 而且这些碎片可能被从中间切断 —— 一次网络到达的不一定是完整的一条。
+ * 所以要先攒进缓冲区（buffer），按空行切开，
+ * 最后半截不完整的部分留在缓冲区里，等下一批数据到了再拼。
+ *
+ * 这就是为什么不能简单地「每收到一次就解析一次」。
+ */
 function handleSSE(chunk){
   let evt = "message", data = "";
   for (const line of chunk.split("\n")){
@@ -501,6 +727,15 @@ function handleSSE(chunk){
   else if (evt === "error") renderError(payload.detail || "服务异常");
 }
 
+/*
+ * 【说明】 骨架屏 —— 答案还没到时先占个位置
+ *
+ * 先画出答案的大致轮廓（几条灰色的占位条），
+ * 等真内容来了再替换掉。
+ *
+ * 为什么要这么做：直接显示空白，用户会觉得卡住了；
+ * 有轮廓，视觉上就有「正在加载」的感觉，等待感会短很多。
+ */
 function skeleton(){
   CURRENT.innerHTML = `<div class="skeleton">
     <div class="sk-line w40"></div><div class="sk-line w80"></div>
@@ -508,6 +743,14 @@ function skeleton(){
   </div>`;
 }
 
+/*
+ * 【说明】 渲染「拒答」
+ *
+ * 资料里查不到、或者证据不够强时，系统会明确说「没找到」而不是编一个。
+ *
+ * 这个函数负责把拒答显示得体面一点：说明为什么答不了，
+ * 并给出可以怎么问的建议，而不是甩一句冷冰冰的「无法回答」。
+ */
 function renderRefused(d){
   CURRENT.innerHTML = `
     <div class="card refused">
@@ -525,6 +768,19 @@ function renderRefused(d){
     </div>`;
 }
 
+/*
+ * 【说明】 渲染一条完整答案 —— 这个文件里最重要的函数
+ *
+ * 拿到服务器的 JSON（d），按固定顺序拼出整块答案：
+ *   结论 → 补充说明 → 条件 → 材料 → 流程 → 依据条款 → 元信息
+ *
+ * 其中最关键的是开头这一段：先建立 refMap（C1 → 条款 id 的对照表），
+ * 后面每处正文都要用它把 [C1] 变成能点开的按钮。
+ *
+ * 为什么用数组 parts 然后 join，而不是一次次 innerHTML +=：
+ *   每次 innerHTML += 都会让浏览器重新解析整块 HTML，很慢。
+ *   攒成一个字符串一次性写进去，只解析一次。
+ */
 function renderAnswer(d){
   const parts = [];
 
@@ -604,6 +860,12 @@ function renderAnswer(d){
   CURRENT.innerHTML = parts.join("");
 }
 
+/*
+ * 【说明】 渲染错误提示
+ *
+ * 服务器挂了、网络断了、超时了，都走这里。
+ * 原则是「告诉用户发生了什么 + 能做什么」，而不是只弹一个 Error。
+ */
 function renderError(msg){
   CURRENT.innerHTML = `<div class="card refused">
     <div class="eyebrow">出错了</div>
@@ -614,6 +876,20 @@ function renderError(msg){
   </div>`;
 }
 
+/*
+ * 【说明】 核心函数：发问 → 接收流 → 渲染
+ *
+ * 完整流程：
+ *   1. 把输入框里的话取出来，空的就不发
+ *   2. 立即在页面上加一轮（用户气泡 + 空容器），让用户看到「已经发出去了」
+ *   3. 用 fetch 请求 /api/ask/stream，拿一个「可读流」（readable stream）
+ *   4. 一边读一边喂给 handleSSE 解析，每解析出一条事件就更新界面
+ *   5. 最后把按钮恢复成可点状态
+ *
+ * async / await 是什么：
+ *   发起网络请求要等，await 的意思是「在这里等结果，但不卡住整个页面」，
+ *   其他事情照常进行。不加 await 就会拿到一个还没完成的空壳。
+ */
 async function ask(){
   const q = ta.value.trim();
   if (!q) { ta.focus(); return; }
@@ -664,6 +940,16 @@ async function ask(){
 }
 
 /* ── 抽屉：条款原文 ── */
+/*
+ * 【说明】 打开条款抽屉（点引用时）
+ *
+ * 去服务器要这条条款的完整原文 + 前后条（方便对照上下文），
+ * 然后从右侧滑出一个面板显示。
+ *
+ * 为什么要把前后条也取回来：
+ *   单独一条「第七条」常常看不懂，因为它的前提写在第六条里。
+ *   带上前后条，用户才知道这条在说什么。
+ */
 async function openClause(id){
   $("#scrim").classList.add("open");
   $("#drawer").classList.add("open");
@@ -692,6 +978,12 @@ async function openClause(id){
   }
 }
 
+/*
+ * 【说明】 关闭条款抽屉
+ *
+ * 把抽屉的 aria-hidden 设回 true（读屏软件会忽略它），
+ * 同时把遮罩层隐藏。两件事必须一起做，否则会出现「点不动页面」的情况。
+ */
 function closeDrawer(){
   $("#scrim").classList.remove("open");
   $("#drawer").classList.remove("open");
@@ -702,6 +994,15 @@ function closeDrawer(){
 $("#go").addEventListener("click", ask);
 
 /* 输入框自动增高，最多 160px */
+/*
+ * 【说明】 输入框自动长高
+ *
+ * 先把高度设成 auto（这样 scrollHeight 才是内容的真实高度），
+ * 再按内容高度设置，最多 160 像素，超过之后输入框内部自己滚动。
+ *
+ * 顺序不能反：先设 auto 再读 scrollHeight，否则会因为上一次的高度
+ * 而算错，越打字越高，缩不回去。
+ */
 function autoGrow(){
   ta.style.height = "auto";
   ta.style.height = Math.min(ta.scrollHeight, 160) + "px";
